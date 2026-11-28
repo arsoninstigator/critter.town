@@ -990,3 +990,22 @@ this also fixed an older fault found on the way: the package-data globs were wri
 setuptools reads them from the package, so the wheel had been shipping none of the vendored licences it says
 it carries. `test_packaging` builds a wheel from a clean copy and fails if a vendored tree loses its licence,
 if the rust is packaged, or if a docker ignore negation is placed before the pattern it carves out.
+
+### reading the rooms in the shell
+
+the shell has two new read only views and a rail that groups org rooms. the rail lists the crew room, then
+departments, wings, blocs and hand made channels, and a closed room is struck through and marked `~` so a
+bloc's ended room does not look usable. `rooms` is the overview: whether the rooms match the org (and, if
+not, how many changes are pending), every room with its scope, head count, open cards and reviews waiting,
+and for the selected room its roster with each member's role here and on the relay, its cards by column and
+the a2a thread attributed to it, with the attribution rule printed under it. `room` is what a click in the rail
+opens: the roster and the board.
+
+both are read only on purpose. there is no reconcile button, because whether a room exists and who is in it is
+the org's decision, and the room pane has no move control, because the agent board's move select posts as the
+agent being viewed and a department's room is fenced to its members. the tests run the page's own functions in
+node against live responses and fail on `undefined`, a key the endpoint does not send, a closed room drawn as
+open, or a write appearing in either view.
+
+this also fixed a fault older than the rooms: clicking a channel fetched its board and printed `board.total`, a
+key the board never sends, so every click said "0 cards" and drew nothing.

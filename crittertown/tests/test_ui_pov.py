@@ -6,6 +6,7 @@ tests do the two things a page needs: it renders, and every route it calls exist
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -255,3 +256,227 @@ class PagePayloadTests(AppCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoomsViewTests(AppCase):
+    """the rooms view draws what the overview sends, run for real. a string match cannot tell that a
+    view reads `room.members` while the endpoint sends `room.people`, and a view that reads a missing key
+    draws the word undefined and nothing else notices. so the page's own function runs, in node, against
+    a live response, with a stand in for the document that records what was drawn."""
+
+    HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const data = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const TEAM = process.argv[4];
+const ROOM = process.argv[5] || "";
+const CALL = process.argv[6] || "renderRooms";
+const CHANNEL = process.argv[7] ? JSON.parse(process.argv[7]) : null;
+const drawn = [];
+function node(tag) {
+  // the page's own el() sets text with textContent and children with appendChild, so the stand in has
+  // to record those, not the attributes it was given
+  const n = { tag, kids: [], textContent: "", className: "" };
+  n.appendChild = (k) => { n.kids.push(k); return k; };
+  n.addEventListener = () => {};
+  n.setAttribute = () => {};
+  return n;
+}
+global.document = { createElement: (t) => node(t), createTextNode: (s) => ({ text: s, kids: [] }),
+  getElementById: () => node("div") };
+global.window = { addEventListener() {} };
+global.location = { hash: "" };
+global.fetch = async (url) => {
+  const hit = Object.keys(data).find((k) => url === k);
+  return { ok: !!hit, status: hit ? 200 : 404, text: async () => JSON.stringify(hit ? data[hit] : { message: "no " + url }) };
+};
+// the page boots on load; strip that one call and keep everything it defines
+const body = src.replace(/\nboot\(\);\s*$/, "\n");
+eval(body + `
+  (async () => {
+    state.team = { id: TEAM }; if (ROOM) state.room = ROOM; if (CHANNEL) state.channel = CHANNEL;
+    const view = el("div", {});
+    await eval(CALL)(view, { team: TEAM });
+    const out = [];
+    (function walk(n) { if (!n) return; if (typeof n.textContent === "string" && n.textContent) out.push(n.textContent); if (n.text) out.push(n.text); (n.kids || []).forEach(walk); })(view);
+    process.stdout.write(JSON.stringify(out));
+  })().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
+`);
+"""
+
+    def render(self, overview: dict, plan: dict, room: str = "", call: str = "renderRooms",
+               extra: dict | None = None, channel: dict | None = None) -> list[str]:
+        import json
+        import subprocess
+        import tempfile
+
+        js = re.search(r"<script>(.*?)</script>", POV_PAGE, re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            page, payload, harness = (os.path.join(tmp, n) for n in ("page.js", "data.json", "h.js"))
+            for path, body in ((page, js), (harness, self.HARNESS)):
+                with open(path, "w") as handle:
+                    handle.write(body)
+            team = overview["team_id"]
+            with open(payload, "w") as handle:
+                json.dump({f"/crews/{team}/rooms": overview,
+                           f"/crews/{team}/rooms/plan": plan, **(extra or {})}, handle)
+            run = subprocess.run(["node", harness, page, payload, team, room, call, json.dumps(channel) if channel else ""], capture_output=True, text=True,
+                                 timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr[-600:])
+        return json.loads(run.stdout)
+
+    def setUp(self) -> None:
+        super().setUp()
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("node is not installed here")
+        self.team = self.crew("shop")
+        self.tid = self.team["id"]
+        self.anne = self.agent(self.tid, "anne", role="doer")
+        self.dee = self.agent(self.tid, "dee", role="doer")
+        self.dept = self.app.departments.create(
+            self.tid, "support", coordinator_agent_id=self.anne["id"], members=[self.dee["id"]])
+        self.app.rooms.reconcile(self.tid)
+
+    def drawn(self, scope: str = "", name: str = "") -> str:
+        """what the page draws, with a room picked the way a person would pick one: by clicking it."""
+        from ingredients.relay import overview
+        ov = overview(self.app.store, self.tid)
+        room = next((r["id"] for r in ov["rooms"]
+                     if (not scope or r["scope"] == scope) and (not name or r["name"] == name)), "")
+        return "\n".join(self.render(ov, self.app.rooms.plan(self.tid), room))
+
+    def test_it_never_draws_undefined_or_null(self):
+        text = self.drawn()
+        self.assertNotIn("undefined", text)
+        self.assertNotIn("null", text)
+        self.assertNotIn("NaN", text)
+
+    def test_it_draws_every_room_with_its_scope_and_head_count(self):
+        text = self.drawn()
+        self.assertIn("support", text)
+        self.assertIn("department", text)
+        self.assertIn("2 in", text)
+
+    def test_it_draws_each_members_role_here_and_on_the_relay(self):
+        text = self.drawn("department", "support")
+        self.assertIn("lead here, admin on the relay", text)
+        self.assertIn("member here, member on the relay", text)
+
+    def test_it_says_when_the_rooms_match_the_org(self):
+        self.assertIn("each one matching the org", self.drawn())
+
+    def test_it_says_when_the_rooms_have_fallen_behind(self):
+        self.app.departments.add_member(self.dept["id"], self.agent(self.tid, "eve", role="doer")["id"])
+        text = self.drawn()
+        self.assertIn("fallen behind the org", text)
+        self.assertNotIn("each one matching the org", text)
+
+    def test_it_draws_the_a2a_thread_of_the_selected_room(self):
+        self.app.a2a.send(self.tid, self.anne["id"], "can you take the refund queue",
+                          to_agent_id=self.dee["id"], kind="note")
+        text = self.drawn("department", "support")
+        self.assertIn("anne to dee: can you take the refund queue", text)
+
+    def test_it_draws_the_attribution_rule_it_reads_the_thread_by(self):
+        text = self.drawn()
+        self.assertIn("both its sender and its recipient", text)
+        self.assertIn("a message to the whole crew belongs to no room", text)
+
+    def test_a_closed_rooms_state_is_drawn(self):
+        a = self.agent(self.tid, "cy", role="reviewer")
+        self.app.departments.add_member(self.dept["id"], a["id"])
+        bloc = self.app.axis.form_bloc(self.tid, "launch", "ship it", [self.dept["id"],
+                                       self.app.departments.create(self.tid, "code")["id"]],
+                                       __import__("time").time() + 3600)
+        self.app.axis.lend(bloc["id"], a["id"])
+        self.app.rooms.reconcile(self.tid)
+        self.app.axis.close_bloc(bloc["id"])
+        self.app.rooms.reconcile(self.tid)
+        self.assertIn("~ launch", self.drawn())
+
+    def test_the_view_is_read_only(self):
+        body = re.search(r"async function renderRooms.*?\n}\n", POV_PAGE, re.S).group(0)
+        self.assertNotIn("method:", body)
+        self.assertNotIn("reconcile\", {", body)
+
+    def test_the_rail_groups_org_rooms_by_scope(self):
+        self.assertIn('["department", "departments"]', POV_PAGE)
+        self.assertIn('["bloc", "blocs"]', POV_PAGE)
+        self.assertIn('["wing", "wings"]', POV_PAGE)
+
+
+class RoomPaneTests(RoomsViewTests):
+    """clicking a room in the rail. it used to fetch the board and print board.total, a key the board never
+    sends, so every click said 0 cards and drew nothing. the pane is run in node against the live board."""
+
+    def pane(self, channel_id: str) -> str:
+        from ingredients.relay import overview
+        board = self.app.channels.board(channel_id)
+        chan = self.app.channels.get(channel_id)
+        out = self.render(overview(self.app.store, self.tid), self.app.rooms.plan(self.tid), "",
+                          call="renderRoom", channel={"id": chan["id"], "name": chan["name"]},
+                          extra={f"/channels/{channel_id}/board": board})
+        return "\n".join(out)
+
+    def room(self, scope="department", name="support"):
+        return next(r for r in self.app.channels.list(self.tid)
+                    if r["scope"] == scope and r["name"] == name)
+
+    def test_a_clicked_room_draws_its_name_scope_and_roster(self):
+        text = self.pane(self.room()["id"])
+        self.assertIn("# support", text)
+        self.assertIn("department", text)
+        self.assertIn("anne", text)
+        self.assertIn("lead", text)
+
+    def test_a_clicked_room_draws_its_cards_by_column(self):
+        room = self.room()
+        self.app.channels.create_task(room["id"], "answer the refund queue", by=self.dee["id"])
+        text = self.pane(room["id"])
+        self.assertIn("answer the refund queue", text)
+        self.assertIn("backlog", text)
+        self.assertIn("1 card on this room's board", text)
+
+    def test_an_empty_room_says_so_instead_of_drawing_nothing(self):
+        text = self.pane(self.room()["id"])
+        self.assertIn("0 cards on this room's board", text)
+        self.assertIn("empty", text)
+
+    def test_it_never_draws_undefined_or_null(self):
+        room = self.room()
+        self.app.channels.create_task(room["id"], "a card", by=self.dee["id"])
+        text = self.pane(room["id"])
+        for bad in ("undefined", "null", "NaN"):
+            self.assertNotIn(bad, text)
+
+    def test_a_closed_room_says_it_is_closed_and_takes_no_cards(self):
+        a = self.agent(self.tid, "cy", role="reviewer")
+        self.app.departments.add_member(self.dept["id"], a["id"])
+        code = self.app.departments.create(self.tid, "code")
+        bloc = self.app.axis.form_bloc(self.tid, "launch", "ship it", [self.dept["id"], code["id"]],
+                                       __import__("time").time() + 3600)
+        self.app.axis.lend(bloc["id"], a["id"])
+        self.app.rooms.reconcile(self.tid)
+        self.app.axis.close_bloc(bloc["id"])
+        self.app.rooms.reconcile(self.tid)
+        text = self.pane(self.room("bloc", "launch")["id"])
+        self.assertIn("~ launch", text)
+        self.assertIn("closed, it takes no new cards", text)
+        self.assertIn("nobody is in this room", text)
+
+    def test_the_pane_offers_nothing_to_move_and_never_writes(self):
+        body = re.search(r"async function renderRoom\(.*?\n}\n", POV_PAGE, re.S).group(0)
+        for write in ("method:", "moveTask", "approveTask", "select", "prompt"):
+            self.assertNotIn(write, body)
+
+    def test_a_click_in_the_rail_opens_the_pane_instead_of_a_status_line(self):
+        body = re.search(r"async function openChannel\(.*?\n}\n", POV_PAGE, re.S).group(0)
+        code = re.sub(r"//[^\n]*", "", body)  # the comment names the old bug, the code must not read it
+        self.assertIn('state.view = "room"', code)
+        self.assertNotIn("board.total", code)
+        self.assertNotIn("say(", code)
+
+    def test_the_pane_has_a_view_name_and_a_dispatch(self):
+        self.assertIn('"rooms","room"]', POV_PAGE)
+        self.assertIn('state.view === "room") await renderRoom', POV_PAGE)

@@ -30,6 +30,7 @@ POV_PAGE = """<!doctype html>
           border:1px solid transparent; border-radius:7px; padding:5px 7px; font:inherit;
           cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .pick:hover { background:#1d1d1d; }
+  .pick.closed { color:#6f6f6f; text-decoration:line-through; }
   .pick[aria-current="true"] { background:#1f2a36; border-color:#2d4054; color:#eaf2fb; }
   main { display:flex; flex-direction:column; min-width:0; }
   header { display:flex; gap:14px; align-items:center; flex-wrap:wrap;
@@ -131,13 +132,15 @@ var R = {
   projectGate: "projects/{project}/gate",
   advanceProject: "projects/{project}/advance",
   killProject: "projects/{project}/kill",
+  rooms: "crews/{team}/rooms",
+  roomsPlan: "crews/{team}/rooms/plan",
   strikes: "crews/{team}/strikes",
   clearStrikes: "crews/{team}/strikes/{agent}/clear"
 };
 
 var NAMESPACES = ["skills","scope","memory","instructions","knowledge","perms","tools","vertical","spawn"];
 var VIEWS = ["board","calendar","inbox","runs","workflows","profile","computer",
-             "access","routines","guardrails","projects","strikes"];
+             "access","routines","guardrails","projects","strikes","rooms","room"];
 
 var state = { crews: [], team: null, channels: [], agents: [], agent: null, view: "board",
               workflow: null, workflowRun: null };
@@ -197,11 +200,25 @@ function renderRail() {
   });
   var channels = document.getElementById("channels");
   channels.textContent = "";
-  state.channels.forEach(function (channel) {
-    channels.appendChild(el("button", {
-      class: "pick", text: "# " + channel.name,
-      onclick: function () { openChannel(channel); }
-    }));
+  // a room that mirrors the org says which piece of it, and a closed one says so, because a bloc's
+  // room that ended should not look like a room somebody can still use
+  var GROUPS = [["crew", "crew"], ["department", "departments"], ["wing", "wings"],
+                ["bloc", "blocs"], ["plain", "channels"]];
+  GROUPS.forEach(function (group) {
+    var inGroup = state.channels.filter(function (channel) {
+      return (channel.scope || "plain") === group[0];
+    });
+    if (!inGroup.length) return;
+    channels.appendChild(el("div", { class: "label", text: group[1] }));
+    inGroup.forEach(function (channel) {
+      var closed = channel.state === "closed";
+      channels.appendChild(el("button", {
+        class: "pick" + (closed ? " closed" : ""),
+        title: closed ? "closed: its piece of the org has ended" : (channel.purpose || ""),
+        text: (closed ? "~ " : "# ") + channel.name,
+        onclick: function () { openChannel(channel); }
+      }));
+    });
   });
   if (!state.team) channels.appendChild(el("div", { class: "muted", text: "pick a crew" }));
   else if (!state.channels.length) channels.appendChild(el("div", { class: "muted", text: "no channels yet" }));
@@ -263,6 +280,8 @@ async function renderView() {
     else if (state.view === "guardrails") await renderGuardrails(view, params);
     else if (state.view === "workflows") await renderWorkflows(view, params);
     else if (state.view === "projects") await renderProjects(view, params);
+    else if (state.view === "rooms") await renderRooms(view, params);
+    else if (state.view === "room") await renderRoom(view, params);
     else if (state.view === "strikes") await renderStrikes(view, params);
   } catch (err) {
     say(err.message, true);
@@ -879,13 +898,122 @@ async function pickTeam(team) {
   renderView();
 }
 
+// the rooms the org implies, as one place to read the town talk. read only on purpose: whether a room
+// exists and who is in it is the org's decision, so there is no button here that rebuilds one
+async function renderRooms(view, params) {
+  var data = await api(R.rooms, { team: params.team });
+  var plan = await api(R.roomsPlan, { team: params.team });
+  var rooms = data.rooms || [];
+  var picked = state.room && rooms.filter(function (r) { return r.id === state.room; })[0];
+  if (!picked) picked = rooms[0];
+
+  // a projection that has fallen behind the org is the first thing worth knowing
+  var steps = plan.steps || [];
+  view.appendChild(el("div", { class: "panel" }, [
+    el("h2", { text: "rooms" }),
+    el("div", { class: plan.in_sync ? "meta good" : "meta bad", text: plan.in_sync
+      ? rooms.length + " rooms, each one matching the org"
+      : steps.length + " change" + (steps.length === 1 ? "" : "s")
+        + " pending: the rooms have fallen behind the org (POST /crews/" + params.team
+        + "/rooms/reconcile)" })
+  ]));
+
+  var layout = el("div", { class: "row" });
+  var list = el("div", { class: "panel" }, [el("h2", { text: "all rooms" })]);
+  rooms.forEach(function (room) {
+    var open = room.state !== "closed";
+    var a2a = room.a2a || {};
+    list.appendChild(el("button", {
+      class: "pick" + (open ? "" : " closed"),
+      "aria-current": picked && room.id === picked.id ? "true" : "false",
+      text: (open ? "# " : "~ ") + room.name + " · " + room.scope
+            + " · " + (room.members || []).length + " in"
+            + (room.open_cards ? " · " + room.open_cards + " open" : "")
+            + (a2a.pending_review ? " · " + a2a.pending_review + " to review" : ""),
+      onclick: function () { state.room = room.id; renderView(); }
+    }));
+  });
+  layout.appendChild(list);
+
+  if (picked) {
+    var side = el("div", { class: "panel" }, [el("h2", { text: picked.name })]);
+    side.appendChild(el("div", { class: "meta", text: picked.scope
+      + (picked.state === "closed" ? " · closed" : "") + (picked.purpose ? " · " + picked.purpose : "") }));
+
+    side.appendChild(el("div", { class: "label", text: "who is in it" }));
+    (picked.members || []).forEach(function (m) {
+      side.appendChild(el("div", { class: "card" }, [
+        el("div", { text: m.name }),
+        el("div", { class: "meta", text: m.role + " here, " + m.relay_role + " on the relay" })
+      ]));
+    });
+    if (!(picked.members || []).length) side.appendChild(el("div", { class: "muted", text: "nobody" }));
+
+    side.appendChild(el("div", { class: "label", text: "its board" }));
+    var cols = Object.keys(picked.cards || {});
+    side.appendChild(el("div", { class: "meta", text: cols.length
+      ? cols.map(function (c) { return c + " " + picked.cards[c]; }).join(" · ")
+      : "no cards" }));
+
+    side.appendChild(el("div", { class: "label", text: "agents talking here" }));
+    var talk = (picked.a2a || {}).recent || [];
+    talk.forEach(function (m) {
+      side.appendChild(el("div", { class: "card" }, [
+        el("div", { text: m.from + (m.to ? " to " + m.to : "") + ": " + m.body }),
+        el("div", { class: "meta", text: m.kind + " · " + m.status + " · " + when(m.created_date) })
+      ]));
+    });
+    if (!talk.length) side.appendChild(el("div", { class: "muted", text: "quiet" }));
+    layout.appendChild(side);
+  }
+  view.appendChild(layout);
+  view.appendChild(el("div", { class: "muted", text: data.attribution || "" }));
+}
+
+// one room, read only. the agent board lets you move a card as the agent you are viewing as, which is right
+// for that agent's own work and wrong here: a department's room is fenced to its members, and a move control
+// would let anyone move its cards as someone who is not in it. so this shows the columns and the roster and
+// offers no write
+async function renderRoom(view, params) {
+  if (!state.channel) { view.appendChild(el("div", { class: "muted", text: "pick a room from the rail" })); return; }
+  var board = await api(R.channelBoard, { channel: state.channel.id });
+  var info = board.channel || {};
+  var head = el("div", { class: "panel" }, [el("h2", { text: (info.state === "closed" ? "~ " : "# ") + (info.name || state.channel.name) })]);
+  head.appendChild(el("div", { class: "meta", text: (info.scope || "plain")
+    + (info.state === "closed" ? " · closed, it takes no new cards" : "")
+    + (info.purpose ? " · " + info.purpose : "") }));
+  (board.members || []).forEach(function (m) {
+    head.appendChild(el("div", { class: "meta", text: (m.name || m.agent_id) + " · " + m.role }));
+  });
+  if (!(board.members || []).length) head.appendChild(el("div", { class: "muted", text: "nobody is in this room" }));
+  view.appendChild(head);
+
+  var counts = board.counts || {};
+  var total = Object.keys(counts).reduce(function (n, k) { return n + counts[k]; }, 0);
+  var row = el("div", { class: "row" });
+  (board.columns || []).forEach(function (column) {
+    var panel = el("div", { class: "panel" }, [el("h2", { text: column.name + " · " + column.tasks.length })]);
+    column.tasks.forEach(function (task) {
+      panel.appendChild(el("div", { class: "card" }, [
+        el("div", { text: task.title }),
+        el("div", { class: "meta", text: task.id + " · " + (task.assignee_agent_id || "unassigned") })
+      ]));
+    });
+    if (!column.tasks.length) panel.appendChild(el("div", { class: "muted", text: "empty" }));
+    row.appendChild(panel);
+  });
+  view.appendChild(row);
+  view.appendChild(el("div", { class: "muted", text: total + " card" + (total === 1 ? "" : "s")
+    + " on this room's board. a card here is raised by someone in the room, so there is nothing to move from this page." }));
+}
+
 async function openChannel(channel) {
-  state.view = "board";
+  // the old body fetched the board and then printed board.total, a key the board never sends, so a
+  // click always said 0 cards and showed nothing
+  state.channel = channel;
+  state.view = "room";
   renderHeader();
-  try {
-    var board = await api(R.channelBoard, { channel: channel.id });
-    say("channel " + channel.name + ": " + (board.total || 0) + " cards");
-  } catch (err) { say(err.message, true); }
+  await renderView();
 }
 
 async function boot() {
