@@ -1009,3 +1009,37 @@ open, or a write appearing in either view.
 
 this also fixed a fault older than the rooms: clicking a channel fetched its board and printed `board.total`, a
 key the board never sends, so every click said "0 cards" and drew nothing.
+
+### routing, and what happens when nobody fits
+
+`work/routing.py` now answers "who does this" for the whole platform. before it, `work/dispatch.py`
+took the lowest id among seats that named the capability, `work/roster.py` took a declared role then
+a skill then "anybody free", and `work/shifts.py` planned seats per channel: three answers to one
+question, and the failure mode was a card whose capability no seat declared being skipped in silence
+while the board still looked healthy.
+
+the rule is a ladder: exact_role, home_department, skill, capable_kind, nearest, person. the owning
+department ranks above a declared skill because a department is accountable for its surface, and a
+skill then decides among seats equally placed. a tie breaks on the lowest id so the order is stable
+and a review can reproduce it. every answer carries `rung` and `because`; `exact` is false when the
+seat was not the first choice.
+
+who does it when nobody exactly fits is two different answers, and the difference matters. rungs two
+to five are agents: the nearest seat that can hold the work takes it and the rung records that it was
+not a first choice. rung six is a person: `no_fit` writes the ask (what work, what capability, how
+many live seats, and staff a seat, widen a seat, or drop the card) and hands it to the crew's
+coordinator. `dispatch.next` returns `needs_a_person` with every ask rather than skipping the card,
+so a tick that dispatches nothing still says which work needs a decision.
+
+`a seat that declares no skills is general`: it may hold anything, which keeps an unlabelled crew
+dispatchable. a seat that names skills holds only those and its role, so a doer who names code is not
+quietly handed a legal review.
+
+routes: `GET /crews/{id}/routing` (the ladder as data), `GET /crews/{id}/routing/explain?capability=`
+(the seat it would pick, or the ask it would write, without touching a card), `GET
+/crews/{id}/routing/gaps` (the sweep: unassigned cards, capabilities with no seat, unowned parts,
+silent lanes past a deadline).
+
+`work/dispatch.py` also gained `_homes` and `_surface_homes`, so the ladder can see which department
+a seat sits in and which department owns the surface a card names. the roster records the same rung
+on each seat, so a formation and a dispatch are chosen by one rule.

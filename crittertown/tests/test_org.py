@@ -161,8 +161,12 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(out["kinds"], ["alchemy"])
 
     def test_a_slice_nobody_holds_has_no_seat(self):
+        # a card whose capability no seat holds is not dispatched, and since the routing ladder
+        # landed it is also not dropped in silence: the answer names it and writes the ask
         out = dispatch_mod.next_assignment([self.card("t1", slice_="design")], [seat()], set())
-        self.assertEqual(out["why"], "no_seat_for_slice")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["why"], "needs_a_person")
+        self.assertIn("design", out["asks"][0]["ask"])
 
     def test_work_is_addressed_by_capability_not_by_name(self):
         other = seat(id="seat_b", skills=["design"])
@@ -180,7 +184,9 @@ class DispatchTests(unittest.TestCase):
 
     def test_a_frozen_seat_is_not_in_the_pool(self):
         out = dispatch_mod.next_assignment([self.card("t1")], [seat(state="frozen")], set())
-        self.assertEqual(out["why"], "no_seat_for_slice")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["why"], "needs_a_person")
+        self.assertEqual(out["asks"][0]["why"], "no_live_seat")
 
 
 class DispatchServiceTests(AppCase):

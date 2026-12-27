@@ -1120,3 +1120,26 @@ rooms are a projection of the org rather than a second roster. a room people can
 the department it is named for, and then a boundary is crossed with nobody deciding to cross it, so the org
 room's roster is refused to hands and changed through the org. the relay's `owner` role is kept from agents
 on purpose: the person who runs the relay should not be demotable by something it hosts.
+
+## one ladder, and a person at the bottom of it
+
+routing had three answers. dispatch filtered a pool by capability and took the lowest id; roster
+took a declared role, then a skill keyword, then anybody free; shifts planned seats per channel.
+three answers to one question is how work falls through the cracks, and the specific crack was
+invisible: a card whose capability no seat declared was skipped by dispatch and nothing said so.
+
+so the ladder is data in `work/routing.py`, ordered exact_role, home_department, skill, capable_kind,
+nearest, person. two decisions inside it are worth stating.
+
+the owning department ranks above a declared skill. a department is accountable for its surface, so
+work touching that surface goes there when its seats can hold it, and a skill decides between seats
+equally placed. ranking skill first let a card about payments settle in whichever seat happened to
+name the word, which is a decision nobody made.
+
+and the last rung is a person, not a seat. a crew that quietly does the wrong work is worse than a
+crew that stops and says it does not have the seat, so a no-fit writes the ask down and returns it
+from dispatch. that is also why the sweep exists: every card, lane and capability with no owner is
+named one by one, because the board looks the same either way.
+
+the roster uses the same ladder, so formation and dispatch cannot disagree about who is best for a
+seat.

@@ -762,3 +762,22 @@ that has written nothing for five minutes is `suspicious`, for fifteen it is `cr
 one recovery card is filed. a card can answer the watchdog with a snooze, a continue or a
 dismissal, and a recovery card that goes silent is not watched, so the watchdog never
 cascades into a second watchdog.
+
+## routing ladder
+
+the order in which a crew decides who does a card, in one place (`work/routing.py`) rather than
+three: exact_role, home_department, skill, capable_kind, nearest, then person. the department that
+owns the surface sits above a declared skill, because a department is accountable for its surface;
+a declared skill then decides between seats that are equally placed. every answer carries the rung
+it answered on, so a seat that was not the first choice is visible instead of looking exact. a tie
+breaks on the lowest id, never on list order, so two dispatches agree and a decision can be replayed.
+a seat that declares no skills is general and may hold anything; a seat that names skills holds only
+those and its role. when no seat can hold the work the answer is a person and a written ask naming
+the capability and the three things a person can do about it, never a card that quietly waits.
+
+## gap sweep
+
+the read that names what has no owner in a crew: a ready, in progress or review card with no
+assignee, a capability no live seat declares (with the cards that need it), a part of a breakdown
+nobody picked up, and a join past its deadline with silent lanes. it travels with the ladder so a
+reader sees what was already tried before something was called a gap.

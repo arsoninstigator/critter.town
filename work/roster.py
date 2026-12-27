@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from agents.context import SLICES
 from core.errors import ValidationError
-from work import topology
+from work import routing, topology
 from agents import archetypes, external
 
 # role -> the slices that role is entitled to. absence is a decision: a reviewer is not
@@ -97,8 +97,35 @@ def form(signals: dict, agents: list[dict] | None = None, parts: int = 1) -> dic
     seats: list[dict] = []
     problems: list[str] = []
     gaps: list[str] = []
+    # seats are filled best fit first, not left to right. a greedy pass in seat order lets an
+    # unlabelled seat (which may hold anything) take the seat that a declared skill was needed for,
+    # leaving the specialist nowhere to go. so each round takes the seat whose best available fit is
+    # best, then the one fewest seats can fill, so an exact match is never spent where there was an
+    # alternative. ties fall back to seat order, which keeps the whole thing reproducible.
+    filled: dict[int, dict | None] = {}
+    pending = list(enumerate(roles))
+    while pending:
+        scored = []
+        for index, role in pending:
+            taken = [str(seat.get("id") or "") for seat in filled.values() if seat]
+            candidates = _candidates_for(crew, role, taken)
+            if not candidates:
+                scored.append((len(routing.RUNGS), 0, index, role, None))
+                continue
+            best = min(routing.RUNGS.index(routing.rung_for(_as_seat(agent), role))
+                       for agent in candidates)
+            scored.append((best, len(candidates), index, role, candidates))
+        scored.sort(key=lambda item: (item[0], item[1], item[2]))
+        _, _, index, role, candidates = scored[0]
+        pending = [(i, r) for i, r in pending if i != index]
+        match = None
+        if candidates:
+            taken = [str(seat.get("id") or "") for seat in filled.values() if seat]
+            match = _pick(crew, role, taken=taken)
+        filled[index] = match
+
     for index, role in enumerate(roles):
-        match = _pick(crew, role, taken=[seat["agent_id"] for seat in seats])
+        match = filled.get(index)
         granted = match.get("context") if match else None
         slices = slices_for(role, granted if isinstance(granted, list) else None)
         if match is not None:
@@ -118,6 +145,7 @@ def form(signals: dict, agents: list[dict] | None = None, parts: int = 1) -> dic
             "slices": slices["granted"],
             "withheld": slices["withheld"],
             "kind": (match or {}).get("kind", ""),
+            "rung": (match or {}).get("rung", ""),
             "why": _why(role, shape, bool(match)),
         })
         if match is None:
@@ -134,28 +162,51 @@ def form(signals: dict, agents: list[dict] | None = None, parts: int = 1) -> dic
             "decided": not problems, "staffed": not problems and not gaps}
 
 
+def _candidates_for(agents: list[dict], role: str, taken: list[str]) -> list[dict]:
+    """every agent that may fill this role at all, before any ordering. the hard ceilings live
+    here (a kind that cannot fill the seat, a worker we do not run that may not judge) so the
+    ordering in `form` and the choice in `_pick` cannot disagree about who is eligible."""
+    free = [a for a in agents if a.get("id") not in taken]
+    free = [a for a in free if archetypes.may_fill(a.get("kind") or "general", role)[0]]
+    free = [a for a in free if external.may_hold(a, role)["ok"]]
+    # and the ladder decides who can hold the role at all: a labelled seat holds only the roles it
+    # names, an unlabelled one holds anything. the same rule dispatch uses, so a roster cannot offer
+    # a seat that dispatch would refuse
+    return [a for a in free if routing.rung_for(_as_seat(a), role)]
+
+
 def _pick(agents: list[dict], role: str, taken: list[str]) -> dict | None:
     """the agent for a role: by declared role first, then by skill, then anybody free.
 
     the order matters, and it is stated here rather than left to a score: a crew's own
     labelling should beat a keyword, and a keyword should beat an accident.
     """
-    free = [a for a in agents if a.get("id") not in taken]
-    # a kind that cannot fill this seat is not a candidate, whatever its skills say
-    allowed = [a for a in free if archetypes.may_fill(a.get("kind") or "general", role)[0]]
-    free = allowed
-    # and a worker we do not run may hold work but may not judge it
-    free = [a for a in free if external.may_hold(a, role)["ok"]]
-    for agent in free:
-        if str(agent.get("role", "")).lower() == role:
-            return agent
-    for agent in free:
-        skills = [str(s).lower() for s in (agent.get("skills") or [])]
-        if role in skills:
-            return agent
-    if role in {"doer", "sampler"} and free:
-        return free[0]
-    return None
+    # a kind that cannot fill this seat is not a candidate, whatever its skills say, and a worker
+    # we do not run may hold work but may not judge it
+    free = _candidates_for(agents, role, taken)
+    if not free:
+        return None
+    # the order is the ladder in `work/routing.py`, so a seat picked here and a card dispatched
+    # there are chosen by the same rule: role, then skill, then home department, then kind, then
+    # the nearest seat that can hold it. `rung` is written on the seat so a roster shows which
+    # one answered rather than leaving "why this person" to a reader's guess.
+    outcome = routing.route(role, [_as_seat(agent) for agent in free],
+                            homes={str(a.get("id")): str(a.get("department_id") or "") for a in free},
+                            surface_home="")
+    if not outcome["ok"]:
+        return None
+    chosen = next(agent for agent in free if str(agent.get("id")) == outcome["seat"])
+    chosen = dict(chosen)
+    chosen["rung"] = outcome["rung"]
+    chosen["rung_because"] = outcome["because"]
+    return chosen
+
+
+def _as_seat(agent: dict) -> dict:
+    """an agent row read as a seat, which is what the ladder routes over."""
+    return {"id": str(agent.get("id") or ""), "role": agent.get("role", ""),
+            "skills": list(agent.get("skills") or []), "state": "live", "on_call": True,
+            "kinds": [agent.get("kind") or "general"]}
 
 
 def _why(role: str, shape: str, matched: bool) -> str:

@@ -1010,6 +1010,20 @@ def create_api(app: App | None = None) -> FastAPI:
         return app.channels.board(channel_id)
 
     # ---- rooms that follow the org -------------------------------------
+    # ---- routing: who does it, and what has no owner -------------------
+    @api.get("/crews/{team_id}/routing")
+    def routing_ladder(team_id: str) -> dict:
+        return {"team_id": team_id, "ladder": app.routing.ladder()}
+
+    @api.get("/crews/{team_id}/routing/explain")
+    def routing_explain(team_id: str, capability: str = Query(""), kind: str = Query(""),
+                        surface: str = Query("")) -> dict:
+        return app.routing.explain(team_id, capability=capability, kind=kind, surface=surface)
+
+    @api.get("/crews/{team_id}/routing/gaps")
+    def routing_gaps(team_id: str) -> dict:
+        return app.routing.gaps(team_id)
+
     @api.get("/crews/{team_id}/rooms")
     def rooms_overview(team_id: str, recent: int = Query(5, ge=0, le=50)) -> dict:
         return overview(app.store, team_id, recent=recent)
