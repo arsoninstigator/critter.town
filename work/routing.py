@@ -177,6 +177,7 @@ def gaps(cards: list[dict], seats: list[dict], parts: list[dict] | None = None,
             continue
         if not str(card.get("assignee_agent_id") or "").strip():
             orphans.append({"kind": "unassigned_card", "id": card.get("id", ""),
+                            "title": str(card.get("title") or ""),
                             "column": column,
                             "why": f"card in {column} with no assignee"})
         wanted = str(card.get("capability") or "").strip()

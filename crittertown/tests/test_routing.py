@@ -86,7 +86,7 @@ class SweepTests(unittest.TestCase):
     def test_every_unowned_thing_is_named_one_by_one(self):
         report = routing.gaps(
             cards=[{"id": "t1", "column": "ready", "assignee_agent_id": "",
-                    "capability": "code"},
+                    "capability": "code", "title": "the unowned card"},
                    {"id": "t2", "column": "ready", "assignee_agent_id": "a1",
                     "capability": "legal"},
                    {"id": "t3", "column": "done", "assignee_agent_id": ""}],
@@ -99,6 +99,10 @@ class SweepTests(unittest.TestCase):
                                  "unowned_part"])
         self.assertFalse(report["clean"])
         self.assertEqual(report["count"], 4)
+        # a card is named by its title as well as its id: an id alone is not something a person
+        # reading the sweep can act on
+        card = [o for o in report["orphans"] if o["kind"] == "unassigned_card"][0]
+        self.assertEqual(card["title"], "the unowned card")
 
     def test_a_done_card_is_not_an_orphan(self):
         report = routing.gaps([{"id": "t3", "column": "done", "assignee_agent_id": ""}], [])
