@@ -318,7 +318,7 @@ def build_app(settings: Settings | None = None, model: AgentModel | None = None)
     axis = OrgAxis(store, departments=departments, kanban=kanban, audit=audit)
     runner.axis = axis
     rooms = Rooms(store, channels)
-    routing = RoutingService(store)
+    routing = RoutingService(store, kanban=kanban)
     # a decision put to a person, with the default it takes if nobody answers
     escalations = Escalations(store, departments=departments, a2a=a2a, audit=audit)
     # what a provider lets a key do, spread across the keys a crew connects. no default budget

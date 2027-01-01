@@ -1043,3 +1043,27 @@ silent lanes past a deadline).
 `work/dispatch.py` also gained `_homes` and `_surface_homes`, so the ladder can see which department
 a seat sits in and which department owns the surface a card names. the roster records the same rung
 on each seat, so a formation and a dispatch are chosen by one rule.
+
+### the ask stops being an answer and becomes a state
+
+the ladder returns `needs_a_person` when nobody can hold a card, but until now that answer ended
+at the http response: the card stayed in ready looking healthy, every dispatch tick asked the same
+question, and nothing told a person. `RoutingService.sweep(team_id)` closes that loop.
+
+`park` moves every ready card the ladder cannot place into blocked, under the mark
+`needs_a_person: <capability>`, with the ask copied into `blocked_reason` so the board itself says
+what the card is waiting for. a card in blocked is out of the dispatch query and out of the silence
+watchdog's scope, so it is neither retried nor reported as silent. parking is idempotent: a second
+sweep finds nothing, because the card is no longer in ready.
+
+`revive` is the other half. it reads only cards carrying the mark, asks the ladder again, and moves
+the card back to ready when a seat can now hold it, clearing the reason. that is what makes a
+person's fix (staffing a seat, widening one) take effect without anyone touching the card. a card
+blocked for its own reason is never moved, because the mark is the contract, not the word.
+
+a crew with no live seat parks nothing at all: blocking every card because nobody has been hired
+would be noise, so the sweep reports one `no_live_seats` gap instead. per card gaps still appear
+beside it, because "which cards are waiting" is a different question from "why is nothing running".
+
+`POST /crews/{id}/sweep` now returns `routing` beside custody and silence, so the three ways work
+stops without saying so are answered in one call.

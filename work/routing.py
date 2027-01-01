@@ -211,17 +211,30 @@ def gaps(cards: list[dict], seats: list[dict], parts: list[dict] | None = None,
 
 
 # ---- the sweep, as a service reads it --------------------------------------
+# the mark a card carries while it waits for a person. the prefix is the whole contract: the
+# sweep parks a card under it, revives only cards carrying it, and never touches a card blocked
+# for any other reason, so a crew's own blocks are not disturbed
+PARKED = "needs_a_person"
+
+
 class RoutingService:
     """the crew's ladder, its no-fit asks, and the sweep that names what has no owner.
 
     the pure functions above answer one card; this answers "what is going unowned in this crew
     right now", which is the question a person asks when work has quietly stopped moving.
+
+    it also closes the loop the ask opens. a no-fit answer used to end at the http response: the
+    card stayed in ready looking healthy, every tick asked the same question again, and nothing
+    told a person. now the sweep parks such a card in blocked under `needs_a_person:`, which takes
+    it out of the dispatch queue and out of the silence watchdog's view, and revives it the moment
+    a seat that can hold it exists, so work does not rot behind a question nobody answered.
     """
 
-    def __init__(self, store: Any, axis: Any = None, departments: Any = None):
+    def __init__(self, store: Any, axis: Any = None, departments: Any = None, kanban: Any = None):
         self.store = store
         self.axis = axis
         self.departments = departments
+        self.kanban = kanban
 
     def ladder(self) -> list[dict]:
         return [{"rung": name, "means": means} for name, means in LADDER] + [
@@ -266,6 +279,83 @@ class RoutingService:
                and coordinator_agent_id != '' order by created_date limit 1""", (team_id,))
         return row["coordinator_agent_id"] if row else ""
 
+    def park(self, team_id: str, at: float | None = None) -> list[dict]:
+        """move every ready card nobody can hold into blocked, with the ask on the card.
+
+        a crew with no live seat at all parks nothing: the crew is the problem, not each card, and
+        blocking forty cards because nobody has been hired yet is noise rather than a report.
+        """
+        if self.kanban is None:
+            return []
+        seats = self._seats(team_id)
+        if not any(seat["state"] == "live" for seat in seats):
+            return []
+        homes = self._homes(team_id)
+        parked: list[dict] = []
+        for card in self._cards(team_id, ("ready",)):
+            answer = route(card["capability"], seats, homes=homes,
+                           coordinator=self._coordinator(team_id))
+            if answer["ok"]:
+                continue
+            reason = f"{PARKED}: {card['capability'] or 'any seat'} :: {answer['ask']}"[:500]
+            self.kanban.move(card["id"], "blocked", actor="system", note=answer["ask"],
+                             evidence="")
+            with self.store.tx() as conn:
+                conn.execute("update tasks set blocked_reason = ? where id = ?",
+                             (reason, card["id"]))
+            parked.append({"task_id": card["id"], "title": card["title"],
+                           "capability": card["capability"], "why": answer["why"],
+                           "ask": answer["ask"]})
+        return parked
+
+    def revive(self, team_id: str, at: float | None = None) -> list[dict]:
+        """put back the cards a person's fix has answered: a seat now holds what it could not.
+
+        only cards carrying the mark are touched, so a card blocked for a real dependency stays
+        where its owner put it.
+        """
+        if self.kanban is None:
+            return []
+        seats = self._seats(team_id)
+        homes = self._homes(team_id)
+        revived: list[dict] = []
+        for card in self._cards(team_id, ("blocked",), parked=True):
+            answer = route(card["capability"], seats, homes=homes)
+            if not answer["ok"]:
+                continue
+            with self.store.tx() as conn:
+                conn.execute("update tasks set blocked_reason = '' where id = ?", (card["id"],))
+            self.kanban.move(card["id"], "ready", actor="system",
+                             note=f"a seat can hold it now ({answer['rung']})", evidence="")
+            revived.append({"task_id": card["id"], "title": card["title"],
+                            "capability": card["capability"], "seat": answer["seat"],
+                            "rung": answer["rung"]})
+        return revived
+
+    def sweep(self, team_id: str, at: float | None = None) -> dict:
+        """one call for the crew sweep: revive what is now staffable, park what is not, report."""
+        revived = self.revive(team_id, at=at)
+        parked = self.park(team_id, at=at)
+        report = self.gaps(team_id, at=at)
+        report["parked"] = parked
+        report["revived"] = revived
+        return report
+
+    def _cards(self, team_id: str, columns: tuple[str, ...], parked: bool = False) -> list[dict]:
+        marks = ", ".join("?" for _ in columns)
+        rows = self.store.query(
+            f"""select id, title, column_name, assignee_agent_id, blocked_reason, payload
+                from tasks where team_id = ? and column_name in ({marks}) order by id""",
+            (team_id, *columns))
+        cards = []
+        for row in rows:
+            reason = str(row["blocked_reason"] or "")
+            if parked and not reason.startswith(PARKED):
+                continue
+            cards.append({"id": row["id"], "title": row["title"],
+                          "capability": capability_of(loads(row["payload"], {}) or {})})
+        return cards
+
     def gaps(self, team_id: str, at: float | None = None) -> dict:
         """every card, lane and capability in this crew that has no owner, named one by one."""
         moment = now() if at is None else at
@@ -284,7 +374,26 @@ class RoutingService:
             reading = barrier(plan)
             joins.append({"id": row["id"], "status": row["status"],
                           "deadline_at": row["deadline"], "missing": reading["missing"]})
-        return gaps(cards, self._seats(team_id), joins=joins, at=moment)
+        seats = self._seats(team_id)
+        report = gaps(cards, seats, joins=joins, at=moment)
+        if not any(seat["state"] == "live" for seat in seats):
+            # named once, at the level it belongs to, instead of once per card that cannot run
+            report["orphans"].insert(0, {
+                "kind": "no_live_seats",
+                "why": f"{len(seats)} seat(s) in this crew and none of them live: nothing can be "
+                       "dispatched until a seat is thawed or staffed",
+            })
+            report["count"] = len(report["orphans"])
+            report["clean"] = False
+        for card in self._cards(team_id, ("blocked",), parked=True):
+            report["orphans"].append({
+                "kind": "parked_for_person", "id": card["id"], "title": card["title"],
+                "capability": card["capability"],
+                "why": f"parked waiting on a person: {card['capability'] or 'any seat'}",
+            })
+        report["count"] = len(report["orphans"])
+        report["clean"] = not report["orphans"]
+        return report
 
 
 def capability_of(payload: dict) -> str:

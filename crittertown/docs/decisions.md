@@ -1143,3 +1143,17 @@ named one by one, because the board looks the same either way.
 
 the roster uses the same ladder, so formation and dispatch cannot disagree about who is best for a
 seat.
+
+## a question nobody hears is not a decision, it is a stuck card
+
+the ladder answered `needs_a_person` and the answer went into an http response. the card stayed in
+ready, which is the column that means "ready to be worked", and the board looked healthy. that is
+the exact failure the sweep was built to name, so the ask is now a state: the card is parked in
+blocked under `needs_a_person:` with the ask on it, out of the dispatch queue, and it comes back on
+its own when a seat can hold it.
+
+three parts of that are decisions rather than mechanics. the mark is a prefix, not a column, so a
+crew's own blocked cards are untouched by a sweep that only knows this one reason. reviving is
+automatic because the fix is usually not on the card: staffing a seat should not require someone to
+remember which cards were waiting. and a crew with no live seats parks nothing, because the fact is
+about the crew and reporting it forty times would bury it.

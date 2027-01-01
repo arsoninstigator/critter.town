@@ -1900,6 +1900,9 @@ def create_api(app: App | None = None) -> FastAPI:
         # card that is renewing its lease while writing nothing looks healthy to the
         # first and is exactly what the second exists to see.
         result["silence"] = app.silence.escalate(team_id)
+        # routing runs here too: a card nobody can hold is the third way work stops without
+        # saying so, and the sweep is the one place a crew looks for all three
+        result["routing"] = app.routing.sweep(team_id)
         return result
 
     # ---- output silence -------------------------------------------------

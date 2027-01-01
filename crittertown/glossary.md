@@ -781,3 +781,12 @@ the read that names what has no owner in a crew: a ready, in progress or review 
 assignee, a capability no live seat declares (with the cards that need it), a part of a breakdown
 nobody picked up, and a join past its deadline with silent lanes. it travels with the ladder so a
 reader sees what was already tried before something was called a gap.
+
+## parked for a person
+
+the state a card waits in when the routing ladder runs out. the sweep moves it from ready to
+blocked under the mark `needs_a_person: <capability>`, with the ask written into its blocked
+reason, so it leaves the dispatch queue and the silence watchdog's view and stops being asked
+about every tick. only cards carrying the mark are revived, and a card comes back to ready by
+itself once a seat that can hold it exists. a crew with no live seat parks nothing: that is one
+fact about the crew, reported once as `no_live_seats`, not forty blocked cards.

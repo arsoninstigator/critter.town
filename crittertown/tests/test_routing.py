@@ -178,6 +178,9 @@ class ServiceTests(AppCase):
         self.assertTrue(answer["needs_person"])
 
     def test_the_sweep_finds_a_ready_card_with_no_owner(self):
+        # a crew with no live seat also gets a no_live_seats line now, which is the crew's fact
+        # sitting above the card's
+        self.agent(self.team["id"], "wren", role="doer", skills=["code"])
         self.kanban.create_task(self.team["id"], "orphan", column="ready")
         report = self.app.routing.gaps(self.team["id"])
         self.assertEqual([orphan["kind"] for orphan in report["orphans"]], ["unassigned_card"])
@@ -243,6 +246,111 @@ class RosterTests(AppCase):
                               "check": "programmatic", "stakes": "reversible", "seats": 2}, crew)
         self.assertIn("no_agent_for_role:reviewer", out["gaps"])
         self.assertFalse(out["staffed"])
+
+
+class ParkTests(AppCase):
+    """the ask used to end at the http response. these are the promises that it does not now:
+    the card leaves the queue, the board says why, nobody is asked twice, a crew's own blocks are
+    left alone, and the card comes back on its own once a seat can hold it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.team = self.crew("shop")
+        self.tid = self.team["id"]
+
+    def card(self, capability: str, title: str = "work") -> dict:
+        return self.kanban.create_task(self.tid, title, column="ready",
+                                       payload={"slice": capability})
+
+    def test_a_card_nobody_can_hold_is_parked_with_the_ask_on_it(self):
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        legal = self.card("legal", "legal review")
+        out = self.app.routing.sweep(self.tid)
+        self.assertEqual([p["task_id"] for p in out["parked"]], [legal["id"]])
+        row = self.kanban.get_task(legal["id"])
+        self.assertEqual(row["column"], "blocked")
+        self.assertTrue(row["blocked_reason"].startswith("needs_a_person: legal"))
+        self.assertIn("staff a seat", row["blocked_reason"])
+
+    def test_a_card_somebody_can_hold_is_left_where_it_is(self):
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        mine = self.card("code")
+        out = self.app.routing.sweep(self.tid)
+        self.assertEqual(out["parked"], [])
+        self.assertEqual(self.kanban.get_task(mine["id"])["column"], "ready")
+
+    def test_a_second_sweep_asks_nobody_twice(self):
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        self.card("legal")
+        self.app.routing.sweep(self.tid)
+        again = self.app.routing.sweep(self.tid)
+        self.assertEqual(again["parked"], [])
+        self.assertEqual([o["kind"] for o in again["orphans"]], ["parked_for_person"])
+
+    def test_a_parked_card_leaves_the_dispatch_queue(self):
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        self.card("legal")
+        self.app.routing.sweep(self.tid)
+        outcome = self.app.dispatch.next(self.tid, claim=False)
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(outcome["why"], "nothing_ready")
+
+    def test_a_card_blocked_for_its_own_reason_is_not_touched(self):
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        mine = self.kanban.create_task(self.tid, "waiting on the vendor", column="ready")
+        self.kanban.move(mine["id"], "blocked", actor="owner", note="waiting on the vendor")
+        with self.app.store.tx() as conn:
+            conn.execute("update tasks set blocked_reason = 'waiting on the vendor' where id = ?",
+                         (mine["id"],))
+        self.app.routing.sweep(self.tid)
+        row = self.kanban.get_task(mine["id"])
+        self.assertEqual(row["column"], "blocked")
+        self.assertEqual(row["blocked_reason"], "waiting on the vendor")
+
+    def test_a_seat_that_can_hold_it_brings_the_card_back(self):
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        legal = self.card("legal")
+        self.app.routing.sweep(self.tid)
+        self.agent(self.tid, "okafor", role="doer", skills=["legal"])
+        out = self.app.routing.sweep(self.tid)
+        self.assertEqual([r["task_id"] for r in out["revived"]], [legal["id"]])
+        row = self.kanban.get_task(legal["id"])
+        self.assertEqual(row["column"], "ready")
+        self.assertEqual(row["blocked_reason"], "")
+
+    def test_a_crew_with_no_live_seat_parks_nothing_and_says_so_once(self):
+        wren = self.agent(self.tid, "wren", role="doer", skills=["code"])
+        with self.app.store.tx() as conn:
+            conn.execute("update agents set seat_state = 'frozen' where id = ?", (wren["id"],))
+        self.card("code")
+        self.card("legal")
+        out = self.app.routing.sweep(self.tid)
+        self.assertEqual(out["parked"], [])
+        kinds = [o["kind"] for o in out["orphans"]]
+        # the crew is named once, and each card is still named: they are two different facts, and
+        # a reader who saw only the crew would not know which cards are waiting on it
+        self.assertEqual(kinds.count("no_live_seats"), 1)
+        self.assertIn("unassigned_card", kinds)
+
+    def test_the_crew_sweep_carries_routing_beside_custody_and_silence(self):
+        from fastapi.testclient import TestClient
+        from api.routes import create_api
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        self.card("legal")
+        payload = TestClient(create_api(self.app)).post(f"/crews/{self.tid}/sweep").json()
+        self.assertIn("silence", payload)
+        self.assertIn("routing", payload)
+        self.assertEqual(len(payload["routing"]["parked"]), 1)
+
+    def test_the_park_mark_is_the_contract_not_a_word_in_the_text(self):
+        # a card is revived only when it carries the mark, so a crew's own blocked card is never
+        # moved by the sweep even if a seat could hold its capability
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        mine = self.card("code")
+        self.kanban.move(mine["id"], "blocked", actor="owner", note="paused by hand")
+        out = self.app.routing.sweep(self.tid)
+        self.assertEqual(out["revived"], [])
+        self.assertEqual(self.kanban.get_task(mine["id"])["column"], "blocked")
 
 
 if __name__ == "__main__":
