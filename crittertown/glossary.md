@@ -790,3 +790,11 @@ reason, so it leaves the dispatch queue and the silence watchdog's view and stop
 about every tick. only cards carrying the mark are revived, and a card comes back to ready by
 itself once a seat that can hold it exists. a crew with no live seat parks nothing: that is one
 fact about the crew, reported once as `no_live_seats`, not forty blocked cards.
+
+## waiting on a person
+
+the panel at the top of the rooms page, drawn from the crew's gap sweep rather than from any one
+room. it leads with the crew-level line when no seat is live, then lists parked cards by title and
+the capability they need, then the capabilities no seat declares, unassigned cards, unowned parts
+and silent lanes. a sweep that does not answer is drawn as a failure, never as a clean crew: the
+panel exists to make silence visible, so it must not be silent itself.

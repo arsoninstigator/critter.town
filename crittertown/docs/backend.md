@@ -1067,3 +1067,16 @@ beside it, because "which cards are waiting" is a different question from "why i
 
 `POST /crews/{id}/sweep` now returns `routing` beside custody and silence, so the three ways work
 stops without saying so are answered in one call.
+
+### the rooms page says what the crew cannot run
+
+`GET /crews/{id}/routing/gaps` now feeds the shell. the rooms view fetches it once per crew and
+draws a "waiting on a person" panel above the rooms, because a parked card and a crew with no live
+seat are the same kind of silence as a projection that fell behind: nothing looks broken on the
+board. the panel leads with the crew-level `no_live_seats` line, then parked cards by title and
+capability, then capabilities no seat declares, unassigned cards, unowned parts and silent lanes.
+
+two properties are deliberate. the panel is read only, like the rooms around it, because whether a
+room exists and who is in it is the org's decision, not a button's. and a sweep that does not answer
+is drawn as a failure with the reason, never as a clean crew: a panel built to make silence visible
+must not be silent itself when its own read breaks.

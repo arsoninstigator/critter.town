@@ -272,6 +272,7 @@ const TEAM = process.argv[4];
 const ROOM = process.argv[5] || "";
 const CALL = process.argv[6] || "renderRooms";
 const CHANNEL = process.argv[7] ? JSON.parse(process.argv[7]) : null;
+const ARG = process.argv[8] ? JSON.parse(process.argv[8]) : null;
 const drawn = [];
 function node(tag) {
   // the page's own el() sets text with textContent and children with appendChild, so the stand in has
@@ -296,7 +297,7 @@ eval(body + `
   (async () => {
     state.team = { id: TEAM }; if (ROOM) state.room = ROOM; if (CHANNEL) state.channel = CHANNEL;
     const view = el("div", {});
-    await eval(CALL)(view, { team: TEAM });
+    if (ARG) await eval(CALL)(view, ARG); else await eval(CALL)(view, { team: TEAM });
     const out = [];
     (function walk(n) { if (!n) return; if (typeof n.textContent === "string" && n.textContent) out.push(n.textContent); if (n.text) out.push(n.text); (n.kids || []).forEach(walk); })(view);
     process.stdout.write(JSON.stringify(out));
@@ -305,7 +306,8 @@ eval(body + `
 """
 
     def render(self, overview: dict, plan: dict, room: str = "", call: str = "renderRooms",
-               extra: dict | None = None, channel: dict | None = None) -> list[str]:
+               extra: dict | None = None, channel: dict | None = None,
+               arg: dict | None = None) -> list[str]:
         import json
         import subprocess
         import tempfile
@@ -320,7 +322,8 @@ eval(body + `
             with open(payload, "w") as handle:
                 json.dump({f"/crews/{team}/rooms": overview,
                            f"/crews/{team}/rooms/plan": plan, **(extra or {})}, handle)
-            run = subprocess.run(["node", harness, page, payload, team, room, call, json.dumps(channel) if channel else ""], capture_output=True, text=True,
+            run = subprocess.run(["node", harness, page, payload, team, room, call, json.dumps(channel) if channel else "",
+                                 json.dumps(arg) if arg else ""], capture_output=True, text=True,
                                  timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr[-600:])
         return json.loads(run.stdout)
@@ -480,3 +483,79 @@ class RoomPaneTests(RoomsViewTests):
     def test_the_pane_has_a_view_name_and_a_dispatch(self):
         self.assertIn('"rooms","room"]', POV_PAGE)
         self.assertIn('state.view === "room") await renderRoom', POV_PAGE)
+
+
+class WaitingPanelTests(RoomsViewTests):
+    """the rooms page says what the crew cannot run. run in node against the live sweep, because a
+    string match cannot tell that a panel reads a key the endpoint does not send."""
+
+    def label_seats(self) -> None:
+        """the crew this test set up is unlabelled, and an unlabelled seat may hold anything, so
+        nothing would ever be unstaffable. naming what the seats do is what makes a legal card
+        genuinely unholdable here."""
+        with self.app.store.tx() as conn:
+            conn.execute("update agents set skills = ? where team_id = ?", ('["code"]', self.tid))
+
+    def gaps(self, extra_cards=0) -> dict:
+        self.label_seats()
+        self.agent(self.tid, "wren", role="doer", skills=["code"])
+        for index in range(extra_cards):
+            self.app.kanban.create_task(self.tid, "legal review " + str(index), column="ready",
+                                        payload={"slice": "legal"})
+        return self.app.routing.gaps(self.tid)
+
+    def panel(self, gaps: dict) -> str:
+        from ingredients.relay import overview
+        out = self.render(overview(self.app.store, self.tid), self.app.rooms.plan(self.tid), "",
+                          call="waitingPanel", extra={}, channel=None, arg=gaps)
+        return "\n".join(out)
+
+    def test_a_clean_crew_says_so(self):
+        text = self.panel(self.gaps())
+        self.assertIn("nothing in this crew is waiting on a person", text)
+
+    def test_a_parked_card_is_named_by_its_title_and_what_it_needs(self):
+        self.gaps()
+        self.app.kanban.create_task(self.tid, "legal review 0", column="ready",
+                                    payload={"slice": "legal"})
+        self.app.routing.sweep(self.tid)
+        gaps = self.app.routing.gaps(self.tid)
+        text = self.panel(gaps)
+        self.assertIn("parked for person", text)
+        self.assertIn("legal review 0", text)
+        self.assertIn("legal", text)
+        self.assertIn("parked waiting on a person", text)
+
+    def test_a_crew_with_no_live_seat_is_named_at_the_top(self):
+        self.label_seats()
+        with self.app.store.tx() as conn:
+            conn.execute("update agents set seat_state = 'frozen' where team_id = ?", (self.tid,))
+        self.app.kanban.create_task(self.tid, "a card", column="ready")
+        text = self.panel(self.app.routing.gaps(self.tid))
+        self.assertIn("none of them live", text)
+
+    def test_it_never_draws_undefined_or_null(self):
+        self.app.routing.sweep(self.tid)
+        text = self.panel(self.app.routing.gaps(self.tid))
+        for bad in ("undefined", "null", "NaN", "[object Object]"):
+            self.assertNotIn(bad, text)
+
+    def test_a_sweep_that_does_not_answer_says_so_instead_of_looking_clean(self):
+        text = self.panel({"orphans": [], "clean": True, "error": "503 from the sweep"})
+        self.assertIn("did not answer", text)
+        self.assertIn("503", text)
+
+    def test_the_rooms_view_fetches_the_sweep_and_draws_the_panel(self):
+        body = re.search(r"async function renderRooms\(.*?\n}\n", POV_PAGE, re.S).group(0)
+        self.assertIn("R.routingGaps", body)
+        self.assertIn("waitingPanel(view, gaps)", body)
+        self.assertIn('routingGaps: "crews/{team}/routing/gaps"', POV_PAGE)
+
+    def test_the_panel_offers_nothing_to_click(self):
+        body = re.search(r"function waitingPanel\(.*?\n}\n", POV_PAGE, re.S).group(0)
+        for write in ("onclick", "method:", "button", "prompt"):
+            self.assertNotIn(write, body)
+
+
+if __name__ == "__main__":
+    unittest.main()

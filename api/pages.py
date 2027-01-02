@@ -134,6 +134,7 @@ var R = {
   killProject: "projects/{project}/kill",
   rooms: "crews/{team}/rooms",
   roomsPlan: "crews/{team}/rooms/plan",
+  routingGaps: "crews/{team}/routing/gaps",
   strikes: "crews/{team}/strikes",
   clearStrikes: "crews/{team}/strikes/{agent}/clear"
 };
@@ -900,6 +901,45 @@ async function pickTeam(team) {
 
 // the rooms the org implies, as one place to read the town talk. read only on purpose: whether a room
 // exists and who is in it is the org's decision, so there is no button here that rebuilds one
+// what has no owner, in the order a person would act on it: the crew first, then the cards
+// waiting on a decision, then the rest. read only, like the rooms around it
+function waitingPanel(view, gaps) {
+  var orphans = gaps.orphans || [];
+  var panel = el("div", { class: "panel" }, [el("h2", { text: "waiting on a person" })]);
+  if (gaps.error) {
+    panel.appendChild(el("div", { class: "meta bad", text: "the gap sweep did not answer: " + gaps.error }));
+    view.appendChild(panel);
+    return;
+  }
+  if (gaps.clean) {
+    panel.appendChild(el("div", { class: "meta good",
+      text: "nothing in this crew is waiting on a person" }));
+    view.appendChild(panel);
+    return;
+  }
+  var crewLevel = orphans.filter(function (o) { return o.kind === "no_live_seats"; });
+  crewLevel.forEach(function (o) {
+    panel.appendChild(el("div", { class: "meta bad", text: o.why }));
+  });
+  var order = ["parked_for_person", "capability_no_seat", "unassigned_card", "unowned_part",
+               "silent_lane"];
+  order.forEach(function (kind) {
+    var mine = orphans.filter(function (o) { return o.kind === kind; });
+    if (!mine.length) return;
+    panel.appendChild(el("div", { class: "label", text: kind.replace(/_/g, " ") + " · " + mine.length }));
+    mine.forEach(function (o) {
+      // a parked card is the one a person acts on directly, so it carries its title and what it
+      // needs; the rest carry the sentence the sweep wrote
+      var head = o.title ? o.title + (o.capability ? " · " + o.capability : "") : (o.capability || o.id || kind);
+      panel.appendChild(el("div", { class: "card" }, [
+        el("div", { text: head }),
+        el("div", { class: "meta", text: o.why || "" })
+      ]));
+    });
+  });
+  view.appendChild(panel);
+}
+
 async function renderRooms(view, params) {
   var data = await api(R.rooms, { team: params.team });
   var plan = await api(R.roomsPlan, { team: params.team });
@@ -917,6 +957,13 @@ async function renderRooms(view, params) {
         + " pending: the rooms have fallen behind the org (POST /crews/" + params.team
         + "/rooms/reconcile)" })
   ]));
+
+  // a card nobody can hold, and a crew with no live seat, are the same kind of silence as a
+  // projection that fell behind: nothing looks broken on the board. this is the read that names
+  // them, and it sits above the rooms because it is about the crew, not about one room
+  var gaps = { orphans: [], clean: true };
+  try { gaps = await api(R.routingGaps, { team: params.team }); } catch (err) { gaps.error = err.message; }
+  waitingPanel(view, gaps);
 
   var layout = el("div", { class: "row" });
   var list = el("div", { class: "panel" }, [el("h2", { text: "all rooms" })]);
